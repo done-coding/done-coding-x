@@ -1,6 +1,5 @@
 import {
   XPromiseError,
-  catchFnExecError,
   XPromiseErrorCodeEnum,
   XPromiseStateEnum,
   ensureCreatePromiseFlowNormal,
@@ -160,20 +159,22 @@ export const usePromiseRetry = <T>(
             const endTime = Date.now();
             const runTime = endTime - startTime;
 
-            const retry = catchFnExecError(
-              () => canRetry({ retryCount, runTime }, error),
-              (canRetryExecErr) => {
-                const canRetryExecErrFinal = XPromiseRetryError.create({
+            // 用户函数出错时 reject 后直接 return，不能再 throw：
+            // 这里处在没人接的内部链上，throw 会变成未处理的拒绝
+            let retry: boolean;
+            try {
+              retry = canRetry({ retryCount, runTime }, error);
+            } catch (canRetryExecErr: any) {
+              return reject(
+                XPromiseRetryError.create({
                   retryCount,
                   runTime,
                   errorMessageList,
                   code: XPromiseErrorCodeEnum.RETRY_CAN_CONDITION_FN_FAILED,
                   message: canRetryExecErr?.message || undefined,
-                });
-                reject(canRetryExecErrFinal);
-                throw canRetryExecErrFinal;
-              },
-            );
+                }),
+              );
+            }
 
             if (retry) {
               if (isStop) {
@@ -187,20 +188,20 @@ export const usePromiseRetry = <T>(
                 );
               }
 
-              const delay = catchFnExecError(
-                () => getDelay({ retryCount, runTime }, error),
-                (delayExecErr) => {
-                  const delayExecErrFinal = XPromiseRetryError.create({
+              let delay: number;
+              try {
+                delay = getDelay({ retryCount, runTime }, error);
+              } catch (delayExecErr: any) {
+                return reject(
+                  XPromiseRetryError.create({
                     retryCount,
                     runTime,
                     errorMessageList,
                     code: XPromiseErrorCodeEnum.RETRY_DELAY_FN_FAILED,
                     message: delayExecErr?.message || undefined,
-                  });
-                  reject(delayExecErrFinal);
-                  throw delayExecErrFinal;
-                },
-              );
+                  }),
+                );
+              }
 
               if (delay > 0) {
                 retryCount++;
@@ -241,9 +242,12 @@ export const usePromiseRetry = <T>(
       attempt();
     });
 
-    promise.finally(() => {
+    // 成功失败两支都接住：只用 finally 会派生一个没人接的 promise，失败时漏出未处理的拒绝
+    // 失败本身由调用方通过返回的 promise 处理
+    const resetStop = () => {
       isStop = false;
-    });
+    };
+    promise.then(resetStop, resetStop);
 
     return promise;
   };
