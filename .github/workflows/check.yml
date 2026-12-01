@@ -1,0 +1,66 @@
+# ============================================================
+# 工作流名称：Check
+# 触发条件：推送到 master，或有合并请求（PR）时
+# 核心流程：装环境 → 按锁文件装依赖 → 列出随包发布依赖的许可证（只打印）→ pnpm check
+# 只改 Markdown（文档与规则文件）的提交不触发，见 paths-ignore
+# 与发版工作流 oidc-release.yml 相互独立
+# ============================================================
+
+name: Check
+
+on:
+  push:
+    branches:
+      - master
+    paths-ignore:
+      - "**/*.md"
+  pull_request:
+    paths-ignore:
+      - "**/*.md"
+
+# ------------------------------------------------------------
+# 版本与发版工作流 oidc-release.yml 的 env 保持一致：
+# Node 22 与 pnpm 10.33.0 是本仓发版实际使用的版本
+# ------------------------------------------------------------
+env:
+  NODE_VERSION: "22"
+  PNPM_VERSION: "10.33.0"
+
+# 只读：本工作流不推送、不发布、不用任何密钥
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      # 官方动作取当前大版本（均运行在 node24 上，v4 的 node20 运行时已弃用）
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Install Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # 只打印，不影响结果：随包发布的是各包 dependencies，--prod 只列这些
+      - name: List licenses of published dependencies
+        continue-on-error: true
+        run: pnpm licenses list --prod
+
+      # lint（eslint、prettier、ls-lint）→ 构建全部包 → 跑全部包的测试
+      - name: Check (lint, build, test)
+        run: pnpm check
